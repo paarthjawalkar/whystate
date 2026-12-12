@@ -203,6 +203,18 @@ async function runTicket(n: number): Promise<void> {
     await pushBranch(branch);
   };
 
+  // A PR that is only behind main (no conflicts) has origin/main merged in on the
+  // host, with no agent turn, so it doesn't use up a fix attempt. CI then reruns on
+  // the new head. Returns false if the merge hit conflicts after all; the caller
+  // falls back to a merge turn.
+  const catchUp = async (): Promise<boolean> => {
+    const merge = await updateFromMain(sandbox);
+    if (merge.kind === "conflict") return false;
+    await pushBranch(branch);
+    log(scope, `PR #${st().pr} was behind main; merged origin/main (${merge.kind}) and pushed`);
+    return true;
+  };
+
   /**
    * Right before the PR turn: merge origin/main into the branch. On a conflict the
    * session merges it (not a fix attempt). Returns extra text for the PR prompt.
@@ -279,6 +291,10 @@ async function runTicket(n: number): Promise<void> {
         await fixTurn("merge", prompt("merge"));
         continue;
       }
+      if (status.mergeStateStatus === "BEHIND") {
+        if (!(await catchUp())) await fixTurn("merge", prompt("merge"));
+        continue;
+      }
       const verdict = gh.checksVerdict(status.statusCheckRollup);
       if (verdict === "pending" || status.mergeable === "UNKNOWN") continue;
       if (verdict === "none") {
@@ -292,7 +308,9 @@ async function runTicket(n: number): Promise<void> {
       if (mainRed) continue; // green, but main is broken: hold
       await serialMerge(async () => {
         const fresh = await gh.prStatus(pr);
-        if (fresh.headRefOid !== status.headRefOid || fresh.state !== "OPEN") return;
+        // Another PR may have merged while this one waited in the queue: if this one
+        // is now behind, the next poll catches it up instead.
+        if (fresh.headRefOid !== status.headRefOid || fresh.state !== "OPEN" || fresh.mergeStateStatus === "BEHIND") return;
         await gh.squashMerge(pr);
         log(scope, `merged PR #${pr}`);
       });
