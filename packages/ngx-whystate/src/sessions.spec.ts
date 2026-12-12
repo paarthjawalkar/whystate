@@ -2,7 +2,7 @@ import { EnvironmentInjector, createEnvironmentInjector } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { patchState, signalStore, withMethods, withState } from '@ngrx/signals';
 import { provideWhyState, withWhyState } from './public-api';
-import { connectAgent, startDaemon, type Agent, type Daemon } from './testing/harness';
+import { useSeamOne } from './testing/harness';
 
 const CartStore = signalStore(
   { providedIn: 'root' },
@@ -22,24 +22,15 @@ interface Session {
 }
 
 describe('sessions', () => {
-  let daemon: Daemon;
-  let agent: Agent;
+  const seam = useSeamOne({ provide: false });
 
-  beforeEach(async () => {
+  beforeEach(() => {
     // Each test starts as a fresh browser tab.
     sessionStorage.clear();
-    daemon = await startDaemon();
-    agent = await connectAgent(daemon.port);
-  });
-
-  afterEach(async () => {
-    TestBed.resetTestingModule();
-    await agent?.close();
-    await daemon?.stop();
   });
 
   /** Starts the app in this tab and returns its cart. */
-  function openApp(url = daemon.url) {
+  function openApp(url = seam.daemon.url) {
     TestBed.configureTestingModule({ providers: [provideWhyState({ url })] });
     return TestBed.inject(CartStore);
   }
@@ -50,7 +41,7 @@ describe('sessions', () => {
     const firstTabStorage = Object.entries(sessionStorage);
     sessionStorage.clear();
     const tab = createEnvironmentInjector(
-      [provideWhyState({ url: daemon.url }), CartStore],
+      [provideWhyState({ url: seam.daemon.url }), CartStore],
       TestBed.inject(EnvironmentInjector),
     );
     sessionStorage.clear();
@@ -59,7 +50,7 @@ describe('sessions', () => {
   }
 
   async function sessions(): Promise<Session[]> {
-    return (await agent.call('list_sessions')) as Session[];
+    return (await seam.agent.call('list_sessions')) as Session[];
   }
 
   it('gives two tabs two sessions, and shows which was most recently active', async () => {
@@ -92,27 +83,27 @@ describe('sessions', () => {
     const second = openSecondTab();
     second.cart.add(2);
     second.cart.add(2);
-    await expect.poll(() => agent.call('get_state', { store: 'cart', path: 'total' })).toBe(4);
+    await expect.poll(() => seam.agent.call('get_state', { store: 'cart', path: 'total' })).toBe(4);
 
-    expect(await agent.call('list_stores')).toMatchObject([{ store: 'cart#1' }]);
-    expect(await agent.call('list_changes')).toMatchObject([
+    expect(await seam.agent.call('list_stores')).toMatchObject([{ store: 'cart#1' }]);
+    expect(await seam.agent.call('list_changes')).toMatchObject([
       { id: 1, kind: 'created' },
       { id: 2, kind: 'change' },
       { id: 3, kind: 'change' },
     ]);
-    expect(await agent.call('get_change', { id: 3 })).toMatchObject({ diff: [{ path: 'total', before: 2, after: 4 }] });
-    expect(await agent.call('get_state', { store: 'cart', at: 2, path: 'total' })).toBe(2);
+    expect(await seam.agent.call('get_change', { id: 3 })).toMatchObject({ diff: [{ path: 'total', before: 2, after: 4 }] });
+    expect(await seam.agent.call('get_state', { store: 'cart', at: 2, path: 'total' })).toBe(2);
 
     const session = first!.id;
-    expect(await agent.call('list_stores', { session })).toMatchObject([{ store: 'cart#1' }]);
-    expect(await agent.call('list_changes', { session })).toMatchObject([
+    expect(await seam.agent.call('list_stores', { session })).toMatchObject([{ store: 'cart#1' }]);
+    expect(await seam.agent.call('list_changes', { session })).toMatchObject([
       { id: 1, kind: 'created' },
       { id: 2, kind: 'change' },
     ]);
-    expect(await agent.call('get_change', { id: 2, session })).toMatchObject({ diff: [{ path: 'total', before: 0, after: 1 }] });
-    expect(await agent.call('get_state', { store: 'cart', path: 'total', session })).toBe(1);
-    expect(await agent.callError('get_change', { id: 3, session })).toContain('No entry #3');
-    expect(await agent.callError('list_stores', { session: 'no-such-tab' })).toContain('No session no-such-tab');
+    expect(await seam.agent.call('get_change', { id: 2, session })).toMatchObject({ diff: [{ path: 'total', before: 0, after: 1 }] });
+    expect(await seam.agent.call('get_state', { store: 'cart', path: 'total', session })).toBe(1);
+    expect(await seam.agent.callError('get_change', { id: 3, session })).toContain('No entry #3');
+    expect(await seam.agent.callError('list_stores', { session: 'no-such-tab' })).toContain('No session no-such-tab');
     second.close();
   });
 
@@ -125,27 +116,26 @@ describe('sessions', () => {
     await expect.poll(sessions).toMatchObject([{ connected: false }]);
     openApp().add(2);
 
-    await expect.poll(() => agent.call('get_state', { store: 'cart', path: 'total' })).toBe(2);
+    await expect.poll(() => seam.agent.call('get_state', { store: 'cart', path: 'total' })).toBe(2);
     expect(await sessions()).toMatchObject([{ connected: true }]);
     expect(await sessions()).toHaveLength(1);
     // The reloaded app's store is a new instance with the same id, in the same log.
-    expect(await agent.call('list_changes')).toMatchObject([
+    expect(await seam.agent.call('list_changes')).toMatchObject([
       { id: 1, store: 'cart#1', kind: 'created' },
       { id: 2, store: 'cart#1', kind: 'change' },
       { id: 3, store: 'cart#1', kind: 'created' },
       { id: 4, store: 'cart#1', kind: 'change' },
     ]);
-    expect(await agent.call('get_state', { store: 'cart', path: 'total', at: 2 })).toBe(1);
+    expect(await seam.agent.call('get_state', { store: 'cart', path: 'total', at: 2 })).toBe(1);
   });
 
   it('keeps the daemon and its history when the MCP server restarts', async () => {
     openApp().add(1);
-    await expect.poll(() => agent.call('list_changes')).toMatchObject([{ kind: 'created' }, { id: 2, kind: 'change' }]);
+    await expect.poll(() => seam.agent.call('list_changes')).toMatchObject([{ kind: 'created' }, { id: 2, kind: 'change' }]);
 
-    await agent.close();
-    agent = await connectAgent(daemon.port);
+    await seam.reconnectAgent();
 
-    expect(await agent.call('list_changes')).toMatchObject([{ kind: 'created' }, { id: 2, kind: 'change' }]);
-    expect(await agent.call('get_state', { store: 'cart', path: 'total' })).toBe(1);
+    expect(await seam.agent.call('list_changes')).toMatchObject([{ kind: 'created' }, { id: 2, kind: 'change' }]);
+    expect(await seam.agent.call('get_state', { store: 'cart', path: 'total' })).toBe(1);
   });
 });

@@ -1,8 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { inject } from '@angular/core';
 import { patchState, signalStore, withMethods, withState } from '@ngrx/signals';
-import { provideWhyState, withWhyState } from './public-api';
-import { connectAgent, startDaemon, type Agent, type Daemon } from './testing/harness';
+import { withWhyState } from './public-api';
+import { useSeamOne } from './testing/harness';
 
 const CartStore = signalStore(
   { providedIn: 'root' },
@@ -51,29 +51,16 @@ const CounterStore = signalStore(
 );
 
 describe('causes', () => {
-  let daemon: Daemon;
-  let agent: Agent;
-
-  beforeEach(async () => {
-    daemon = await startDaemon();
-    agent = await connectAgent(daemon.port);
-    TestBed.configureTestingModule({ providers: [provideWhyState({ url: daemon.url })] });
-  });
-
-  afterEach(async () => {
-    TestBed.resetTestingModule();
-    await agent?.close();
-    await daemon?.stop();
-  });
+  const seam = useSeamOne();
 
   it('attributes a change made inside a method to that method, with its arguments', async () => {
     TestBed.inject(CartStore).addItem('apple', 3);
 
-    await expect.poll(() => agent.call('list_changes')).toMatchObject([
+    await expect.poll(() => seam.agent.call('list_changes')).toMatchObject([
       { id: 1, store: 'cart#1', kind: 'created' },
       { id: 2, store: 'cart#1', kind: 'change', cause: { confidence: 'exact', chain: 'addItem' } },
     ]);
-    expect(await agent.call('get_change', { id: 2 })).toMatchObject({
+    expect(await seam.agent.call('get_change', { id: 2 })).toMatchObject({
       cause: { confidence: 'exact', chain: 'addItem', calls: [{ store: 'cart#1', method: 'addItem', args: ['apple', 3] }] },
     });
   });
@@ -83,13 +70,13 @@ describe('causes', () => {
     cart.addItem('apple', 3);
     cart.replaceAll([{ name: 'pear', price: 4 }]);
 
-    await expect.poll(() => agent.call('list_changes')).toMatchObject([
+    await expect.poll(() => seam.agent.call('list_changes')).toMatchObject([
       { id: 1, kind: 'created' },
       { id: 2, cause: { confidence: 'exact', chain: 'addItem' } },
       { id: 3, cause: { confidence: 'exact', chain: 'replaceAll > clear' } },
       { id: 4, cause: { confidence: 'exact', chain: 'replaceAll > addItem' } },
     ]);
-    expect(await agent.call('get_change', { id: 4 })).toMatchObject({
+    expect(await seam.agent.call('get_change', { id: 4 })).toMatchObject({
       cause: {
         calls: [
           { store: 'cart#1', method: 'replaceAll', args: [[{ name: 'pear', price: 4 }]] },
@@ -103,14 +90,14 @@ describe('causes', () => {
     TestBed.inject(CartStore).addItem('apple', 3);
     TestBed.inject(OrderStore).checkout();
 
-    await expect.poll(() => agent.call('list_changes')).toMatchObject([
+    await expect.poll(() => seam.agent.call('list_changes')).toMatchObject([
       { id: 1, store: 'cart#1', kind: 'created' },
       { id: 2, store: 'cart#1', cause: { chain: 'addItem' } },
       { id: 3, store: 'order#1', kind: 'created' },
       { id: 4, store: 'order#1', cause: { confidence: 'exact', chain: 'checkout' } },
       { id: 5, store: 'cart#1', cause: { confidence: 'exact', chain: 'checkout > clear' } },
     ]);
-    expect(await agent.call('get_change', { id: 5 })).toMatchObject({
+    expect(await seam.agent.call('get_change', { id: 5 })).toMatchObject({
       cause: {
         calls: [
           { store: 'order#1', method: 'checkout', args: [] },
@@ -124,9 +111,9 @@ describe('causes', () => {
     TestBed.inject(CartStore).addItem('apple', 3);
     TestBed.inject(OrderStore).checkout();
 
-    await expect.poll(() => agent.call('list_changes', { method: 'checkout' })).toMatchObject([{ id: 4 }, { id: 5 }]);
-    expect(await agent.call('list_changes', { method: 'clear' })).toMatchObject([{ id: 5 }]);
-    expect(await agent.call('list_changes', { method: 'clear', store: 'order' })).toEqual([]);
+    await expect.poll(() => seam.agent.call('list_changes', { method: 'checkout' })).toMatchObject([{ id: 4 }, { id: 5 }]);
+    expect(await seam.agent.call('list_changes', { method: 'clear' })).toMatchObject([{ id: 5 }]);
+    expect(await seam.agent.call('list_changes', { method: 'clear', store: 'order' })).toEqual([]);
   });
 
   it('marks a change made outside any wrapped method unknown, and warns once that methods may follow withWhyState()', async () => {
@@ -135,12 +122,12 @@ describe('causes', () => {
     counter.increment();
     counter.increment();
 
-    await expect.poll(() => agent.call('list_changes')).toMatchObject([
+    await expect.poll(() => seam.agent.call('list_changes')).toMatchObject([
       { id: 1, store: 'counter#1', kind: 'created' },
       { id: 2, store: 'counter#1', cause: { confidence: 'unknown' } },
       { id: 3, store: 'counter#1', cause: { confidence: 'unknown' } },
     ]);
-    expect(await agent.call('get_change', { id: 2 })).toMatchObject({ cause: { confidence: 'unknown' } });
+    expect(await seam.agent.call('get_change', { id: 2 })).toMatchObject({ cause: { confidence: 'unknown' } });
     const uncaused = warn.mock.calls.filter(([message]) => String(message).includes('withWhyState()'));
     expect(uncaused).toEqual([[expect.stringContaining('counter#1 changed outside any of its methods')]]);
   });
@@ -155,7 +142,7 @@ describe('causes', () => {
     cart.addItem('apple', 3);
 
     expect(cart.count()).toBe(1);
-    await expect.poll(() => agent.call('get_change', { id: 2 })).toMatchObject({
+    await expect.poll(() => seam.agent.call('get_change', { id: 2 })).toMatchObject({
       cause: { confidence: 'exact', calls: [{ store: 'cart#1', method: 'addItem' }] },
     });
     expect(warn.mock.calls.filter(([message]) => String(message).includes('cannot be overridden'))).toEqual([]);
