@@ -2,28 +2,32 @@
 
 How `ready-for-agent` tickets get built, reviewed and merged without a person. [ADR 0026](../adr/0026-autonomous-agent-flow.md) explains why it works this way.
 
-Status: designed, not yet built. Build order is at the end.
+Status: built, not yet run. The first run is at the end.
 
 ## Pieces
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Orchestrator | `.sandcastle/main.mts`, run on the WSL host | Picks tickets, runs executors, writes to GitHub, merges |
+| Orchestrator | `.sandcastle/main.mts` and `.sandcastle/lib/`, run on the WSL host | Picks tickets, runs executors, writes to GitHub, merges |
+| Prompts | `.sandcastle/prompts/*.md` | The text of each turn, including the rules for working unattended |
 | Executor | Claude Code in a `bwrap()` sandbox, one per ticket | Implements, writes the retro and writes the PR text |
 | Skills | `.claude/skills/`, copied from `mattpocock-skills@1.3.1` (see `VENDORED.md`) | `implement`, `retro`, `tdd`, `code-review`, `writing-for-agents`, `pr`, `codebase-design` |
 | State | GitHub, plus `.sandcastle/` (gitignored) | GitHub holds assignees, PRs and labels. `.sandcastle/` holds session ids and logs |
 
 ## Host setup (WSL Ubuntu)
 
+Run `scripts/setup-wsl-host.sh` inside WSL. It does all of the following and ends by running `pnpm sandcastle:check`.
+
+
 - The repo lives at `~/repos/whystate`, not under `/mnt/c`.
-- Tools: `bubblewrap` (apt), Node 24 (fnm), pnpm (corepack), Claude Code (native installer) and `gh`, logged in. The orchestrator needs `gh`. The sandbox does not.
-- `/etc/wsl.conf` has `[interop] appendWindowsPath=false`. Check whether a sandboxed process can start a Windows `.exe`. If it can, run the agents in their own WSL distro with interop off.
+- Tools: `bubblewrap` (apt), Node 24 (NodeSource apt, so it sits in `/usr/bin` where the sandbox sees it), pnpm (corepack), Claude Code (native installer) and `gh`, logged in. The orchestrator needs `gh`. The sandbox does not.
+- `/etc/wsl.conf` has `[interop] appendWindowsPath=false`. `pnpm sandcastle:check` tries to start a Windows `.exe` from inside the sandbox. If that works, run the agents in their own WSL distro with interop off.
 - `.sandcastle/.env` holds `CLAUDE_CODE_OAUTH_TOKEN`, made with `claude setup-token`, and no `GH_TOKEN`.
-- The sandbox mounts the host pnpm store read-write and `~/.cache/ms-playwright` read-only. `onSandboxReady` runs `pnpm install --frozen-lockfile`.
+- The sandbox mounts the host pnpm store and corepack cache read-write and `~/.cache/ms-playwright` read-only. `onSandboxReady` runs `pnpm install --frozen-lockfile`.
 
 ## The loop
 
-The orchestrator checks every 60 s. It stops when no ticket is workable and none is in flight, and prints what merged, what was handed to a person and which retro issues were filed.
+Run `pnpm orchestrate`, with `--cap <n>` to change the 3-executor limit and `--only 2,5` to restrict it to some tickets. The orchestrator checks every 60 s. It stops when no ticket is workable and none is in flight, and prints what merged, what was handed to a person and which retro issues were filed.
 
 **Workable ticket:** open, labelled `ready-for-agent`, with no open native `blocked_by`, no assignee and no sub-issues. The orchestrator claims one by assigning it. At most 3 executors run at once.
 
@@ -51,12 +55,15 @@ The orchestrator checks every 60 s. It stops when no ticket is workable and none
 
 ## GitHub setup
 
-- Branch protection on `main`: PRs required and the `ci` check required. Branches don't have to be up to date.
 - Labels: `retro` and `agent`, alongside the triage labels in `triage-labels.md`.
+- No branch protection: GitHub doesn't offer it for private repos on the free plan. The orchestrator enforces the rules itself: it merges only PRs with at least one check, all green.
 
-## Build order
+## Local state
 
-1. Set up the WSL host (above), including the interop check.
-2. Copy the skills into `.claude/skills/` and write `VENDORED.md`.
-3. `npx @ai-hero/sandcastle init --sandbox bwrap --template blank --agent claude-code`, then write `.sandcastle/main.mts`.
-4. First run: #2 alone, at most 1 executor. #2 adds the `ci` workflow. Then turn on branch protection.
+`.sandcastle/state.json` holds each ticket's phase, session id, fix attempts, retro issue and PR, so a restart picks up where it stopped. `.sandcastle/logs/issue-<n>/` holds one log per turn. Both are gitignored. To look inside a session yourself, `claude --resume <session id>` from the ticket's worktree.
+
+## First run
+
+1. In WSL: `bash scripts/setup-wsl-host.sh`. Fix any FAIL line from the sandbox check.
+2. `pnpm orchestrate --cap 1 --only 2`. #2 adds the `ci` workflow, so its own PR is the first one CI checks.
+3. Read the retro issue it files before letting more tickets run.

@@ -1,0 +1,18 @@
+# Vendored skills
+
+These skills are copied word for word from `mattpocock-skills@1.3.1` (MIT, see `LICENSE-mattpocock-skills`), copied on 2026-12-12. Executors in the bwrap sandbox can't see host plugins, so the orchestrator relies on these copies ([ADR 0026](../../docs/adr/0026-autonomous-agent-flow.md)).
+
+| Skill | Source path | Why it's here |
+| --- | --- | --- |
+| `implement` | `skills/engineering/implement` | First prompt of every executor session |
+| `retro` | `skills/engineering/retro` | Second prompt of every executor session |
+| `tdd` | `skills/engineering/tdd` | Called by `implement` |
+| `code-review` | `skills/engineering/code-review` | Called by `implement` |
+| `codebase-design` | `skills/engineering/codebase-design` | Called by `tdd` |
+| `writing-for-agents` | `skills/productivity/writing-for-agents` | Called by `retro` |
+| `pr` | `skills/engineering/pr` | Writes the PR body |
+
+## Rules
+
+- Don't edit these files. Put changes for unattended runs in the orchestrator's prompts under `.sandcastle/`.
+- To update, copy the same folders from the new plugin version over these ones and update the version and date above.

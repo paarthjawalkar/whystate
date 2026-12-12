@@ -1,0 +1,20 @@
+{
+  "name": "whystate-repo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.26.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "orchestrate": "node .sandcastle/main.mts",
+    "sandcastle:check": "node .sandcastle/check-sandbox.mts",
+    "typecheck:orchestrator": "tsc -p .sandcastle"
+  },
+  "devDependencies": {
+    "@ai-hero/sandcastle": "^0.19.0",
+    "@types/node": "^24.19.5",
+    "typescript": "^7.0.2",
+    "zod": "^4.6.7"
+  }
+}

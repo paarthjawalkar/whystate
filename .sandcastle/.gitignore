@@ -1,0 +1,6 @@
+.env
+logs/
+worktrees/
+patches/
+state.json
+context/
