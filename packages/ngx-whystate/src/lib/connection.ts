@@ -50,7 +50,7 @@ export class WhyStateConnection {
   #retryDelay = 500;
   #retryTimer: ReturnType<typeof setTimeout> | undefined;
   #route: string | undefined;
-  #warned = false;
+  readonly #warnedKeys = new Set<string>();
   #destroyed = false;
 
   constructor() {
@@ -108,16 +108,22 @@ export class WhyStateConnection {
     socket.addEventListener('error', () => undefined);
     socket.addEventListener('close', () => {
       if (this.#destroyed) return;
-      this.#warnOnce();
+      this.#warnUnreachable();
       this.#retryTimer = setTimeout(() => this.#connect(), this.#retryDelay);
       this.#retryDelay = Math.min(this.#retryDelay * 2, MAX_RETRY_DELAY);
     });
   }
 
-  #warnOnce(): void {
-    if (this.#warned) return;
-    this.#warned = true;
-    console.warn(
+  /** Logs `message` as a console warning, once per app for each `key`. */
+  warnOnce(key: string, message: string): void {
+    if (this.#warnedKeys.has(key)) return;
+    this.#warnedKeys.add(key);
+    console.warn(message);
+  }
+
+  #warnUnreachable(): void {
+    this.warnOnce(
+      'unreachable',
       `whystate: can't reach the daemon at ${this.#url}. Start it with \`npx whystate\`. Changes are buffered until it connects.`,
     );
   }
