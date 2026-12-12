@@ -39,94 +39,105 @@ export function withWhyState<Input extends SignalStoreFeatureResult>(
   name: string,
   options: WithWhyStateOptions = {},
 ): SignalStoreFeature<Input, EmptyFeatureResult> {
-  // Runs once per store instance, in its injection context.
+  // Runs once per store instance, in its injection context. The work sits
+  // inside the check rather than after an early return, so production bundles
+  // drop it (see provideWhyState).
   return (store) => {
-    if (!(typeof ngDevMode === 'undefined' || ngDevMode)) return store;
-    const connection = inject(WhyStateConnection, { optional: true });
-    if (!connection) return store;
+    if (typeof ngDevMode === 'undefined' || ngDevMode) return recordStore(store, name, options);
+    return store;
+  };
+}
 
-    const instance = connection.nextInstance(name);
-    const id = storeId(name, instance);
-    const tracked = new TrackedInstance(id);
-    const component = providingComponent(inject(Injector));
-    const serializeState = (state: object) => serialize(state, { exclude: options.exclude });
+/** What `withWhyState(name, options)` does to a store instance in dev mode. */
+function recordStore<Input extends SignalStoreFeatureResult>(
+  store: Parameters<SignalStoreFeature<Input, EmptyFeatureResult>>[0],
+  name: string,
+  options: WithWhyStateOptions,
+): ReturnType<SignalStoreFeature<Input, EmptyFeatureResult>> {
+  const connection = inject(WhyStateConnection, { optional: true });
+  if (!connection) return store;
 
-    // Every method defined so far is replaced by a wrapper under the same name,
-    // which the store instance then exposes instead. Built here rather than with
-    // withMethods(), which warns that members cannot be overridden.
-    const methods: Record<string | symbol, unknown> = { ...store.methods };
-    for (const key of Reflect.ownKeys(methods)) {
-      const method = methods[key];
-      if (typeof method === 'function') methods[key] = wrapMethod(tracked, String(key), method as (...args: unknown[]) => unknown);
-    }
-    // A probe already here is an outer withWhyState()'s, from a nested feature: pass the instance on to it too.
-    const probe = new InstanceProbe(methods[INSTANCE_PROBE]);
-    // Defined, not assigned, or the accessor would take `methods` for the instance.
-    Object.defineProperty(methods, INSTANCE_PROBE, { value: probe, enumerable: true });
-    const wrapped = { ...store, methods: methods as typeof store.methods };
+  const instance = connection.nextInstance(name);
+  const id = storeId(name, instance);
+  const tracked = new TrackedInstance(id);
+  const component = providingComponent(inject(Injector));
+  const serializeState = (state: object) => serialize(state, { exclude: options.exclude });
 
-    return withHooks<Input>({
-      onInit() {
-        // ADR 27: the wrappers rely on how @ngrx/signals builds the store, which
-        // it doesn't document. If a release drops them, every cause is unknown,
-        // and ADR 15's advice to move withWhyState() would be wrong.
-        const wrappersDropped = probe.canCheck && !hasWrappers(probe.instance, methods);
-        if (wrappersDropped) {
+  // Every method defined so far is replaced by a wrapper under the same name,
+  // which the store instance then exposes instead. Built here rather than with
+  // withMethods(), which warns that members cannot be overridden.
+  const methods: Record<string | symbol, unknown> = { ...store.methods };
+  for (const key of Reflect.ownKeys(methods)) {
+    const method = methods[key];
+    if (typeof method === 'function') methods[key] = wrapMethod(tracked, String(key), method as (...args: unknown[]) => unknown);
+  }
+  // A probe already here is an outer withWhyState()'s, from a nested feature: pass the instance on to it too.
+  const probe = new InstanceProbe(methods[INSTANCE_PROBE]);
+  // Defined, not assigned, or the accessor would take `methods` for the instance.
+  Object.defineProperty(methods, INSTANCE_PROBE, { value: probe, enumerable: true });
+  const wrapped = { ...store, methods: methods as typeof store.methods };
+
+  return withHooks<Input>({
+    onInit() {
+      // ADR 27: the wrappers rely on how @ngrx/signals builds the store, which
+      // it doesn't document. If a release drops them, every cause is unknown,
+      // and ADR 15's advice to move withWhyState() would be wrong.
+      const wrappersDropped = probe.canCheck && !hasWrappers(probe.instance, methods);
+      if (wrappersDropped) {
+        connection.warnOnce(
+          `unwrappable:${name}`,
+          `whystate: can't wrap the methods of ${name} stores on this version of @ngrx/signals, ` +
+            `so their changes' causes will be unknown. whystate supports @ngrx/signals ${SUPPORTED_NGRX_SIGNALS}.`,
+        );
+      }
+      let previous = serializeState(getState(wrapped));
+      let changes = 0;
+      connection.storeCreated({
+        type: 'store-created',
+        storeId: id,
+        name,
+        instance,
+        ...(component === undefined ? {} : { component }),
+        state: previous,
+        time: Date.now(),
+      });
+      // watchState runs synchronously inside every patchState, so each call is
+      // its own change, and the cause stack and the call stack below still
+      // show who made it.
+      watchState(wrapped, (state) => {
+        const next = serializeState(state);
+        const patch = diff(previous, next);
+        previous = next;
+        if (patch.length === 0) return;
+        changes += 1;
+        const cause = currentCause(tracked);
+        if (cause.confidence === 'unknown' && !wrappersDropped) {
+          // ADR 15: the usual reason is a method defined after withWhyState().
           connection.warnOnce(
-            `unwrappable:${name}`,
-            `whystate: can't wrap the methods of ${name} stores on this version of @ngrx/signals, ` +
-              `so their changes' causes will be unknown. whystate supports @ngrx/signals ${SUPPORTED_NGRX_SIGNALS}.`,
+            `uncaused:${name}`,
+            `whystate: ${id} changed outside any of its methods, so the change's cause is unknown. ` +
+              `If the store defines methods after withWhyState(), move withWhyState() to the end of the store.`,
           );
         }
-        let previous = serializeState(getState(wrapped));
-        let changes = 0;
-        connection.storeCreated({
-          type: 'store-created',
-          storeId: id,
-          name,
-          instance,
-          ...(component === undefined ? {} : { component }),
-          state: previous,
-          time: Date.now(),
-        });
-        // watchState runs synchronously inside every patchState, so each call is
-        // its own change, and the cause stack and the call stack below still
-        // show who made it.
-        watchState(wrapped, (state) => {
-          const next = serializeState(state);
-          const patch = diff(previous, next);
-          previous = next;
-          if (patch.length === 0) return;
-          changes += 1;
-          const cause = currentCause(tracked);
-          if (cause.confidence === 'unknown' && !wrappersDropped) {
-            // ADR 15: the usual reason is a method defined after withWhyState().
-            connection.warnOnce(
-              `uncaused:${name}`,
-              `whystate: ${id} changed outside any of its methods, so the change's cause is unknown. ` +
-                `If the store defines methods after withWhyState(), move withWhyState() to the end of the store.`,
-            );
-          }
-          connection.changed(
-            {
-              type: 'change',
-              storeId: id,
-              patch,
-              ...(changes % connection.snapshotEvery === 0 ? { state: next } : {}),
-              stack: captureStack(),
-              ...(connection.route === undefined ? {} : { route: connection.route }),
-              cause,
-              time: Date.now(),
-            },
-            next,
-          );
-        });
-      },
-      onDestroy() {
-        connection.storeDestroyed({ type: 'store-destroyed', storeId: id, time: Date.now() });
-      },
-    })(wrapped);
-  };
+        connection.changed(
+          {
+            type: 'change',
+            storeId: id,
+            patch,
+            ...(changes % connection.snapshotEvery === 0 ? { state: next } : {}),
+            stack: captureStack(),
+            ...(connection.route === undefined ? {} : { route: connection.route }),
+            cause,
+            time: Date.now(),
+          },
+          next,
+        );
+      });
+    },
+    onDestroy() {
+      connection.storeDestroyed({ type: 'store-destroyed', storeId: id, time: Date.now() });
+    },
+  })(wrapped);
 }
 
 /** The `@ngrx/signals` versions whose way of building a store `withWhyState()` relies on (ADR 13, ADR 27). */
