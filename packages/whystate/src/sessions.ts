@@ -1,5 +1,6 @@
 import {
   applyPatch,
+  diff,
   formatStatePath,
   parsePointer,
   parseStatePath,
@@ -123,9 +124,21 @@ export class Sessions {
     session.lastActiveAt = now;
     switch (message.type) {
       case 'store-created': {
-        // A reloaded tab reuses instance ids; the new instance replaces the old
-        // one, which the log keeps for `at` queries until its changes are dropped.
         const replaced = session.stores.get(message.storeId);
+        // The app announces its live instances again after a reconnect. A daemon
+        // that already has the instance in that state ignores it.
+        if (
+          message.resumed === true &&
+          replaced !== undefined &&
+          replaced.destroyedAt === undefined &&
+          diff(replaced.state, message.state).length === 0
+        ) {
+          break;
+        }
+        // Otherwise the new instance replaces the old one, which the log keeps
+        // for `at` queries until its changes are dropped. That happens when a
+        // reloaded tab reuses instance ids, when the daemon restarted, and when
+        // the app's buffer dropped changes while the daemon was unreachable.
         if (replaced) replaced.replacedAfter = session.lastEntryId;
         const time = timeOf(message.time, now);
         const store: StoreInstance = {
