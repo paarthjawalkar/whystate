@@ -55,7 +55,7 @@ export async function serveMcp(port: number): Promise<void> {
     'get_state',
     {
       description:
-        'Returns the state of a store instance, or the value at a path within it (`items[0].price` or `items.0.price`): the current state, or with `at` the state as of a change in the log. ' +
+        'Returns the state of a store instance, or the value at a path within it (`items[0].price` or `items.0.price`): the current state, or with `at` the state as of an entry in the log. ' +
         TAGGED_VALUES_GUIDE,
       inputSchema: {
         store: z
@@ -92,7 +92,7 @@ export async function serveMcp(port: number): Promise<void> {
         ' An `exact` cause names its chain in `chain`. ' +
         'Without `since` it returns the newest `limit` matches; with `since`, the first `limit` matches after it. Use get_change for the details of one, including the arguments of each call.',
       inputSchema: {
-        store: z.string().optional().describe('Only changes of this store: an instance id such as `cart#2`, or a name such as `cart` for all its instances.'),
+        store: z.string().optional().describe('Only entries of this store: an instance id such as `cart#2`, or a name such as `cart` for all its instances.'),
         method: z
           .string()
           .optional()
