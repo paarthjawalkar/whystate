@@ -103,7 +103,7 @@ export async function serveMcp(port: number, { maxEntries }: { maxEntries?: numb
           .optional()
           .describe(
             'An entry id from list_changes. Returns the state right after that entry. It can be any entry in the session, not only one of this store. ' +
-              'It is an error if the store instance did not exist yet at that entry, or if the entry has been dropped from the log because the log keeps only the newest entries. ' +
+              'It is an error if the store instance did not exist yet at that entry, or if the entry, or the store\'s state then, has been dropped from the log, which drops the oldest entries of the store or event type with the most. ' +
               'Omit it for the current state.',
           ),
         session,
@@ -117,7 +117,7 @@ export async function serveMcp(port: number, { maxEntries }: { maxEntries?: numb
     'list_changes',
     {
       description:
-        'Lists the event log of a session, oldest first. Each entry has an id, a `kind` and a time. ' +
+        'Lists the event log of a session, oldest first. Each entry has an id, a `kind` and a time; ids skip the entries the log has dropped. ' +
         'Kind `change` is one state change (each patchState is one), with the paths it changed, its cause and the `route` (URL) the app was on, null before the first navigation or without the router; kinds `created` and `destroyed` record a store instance starting and ending, and `created` names the providing component if any. ' +
         'Kind `reload` records the tab reloading, with the `url` the reloaded page runs on (null if unknown); the `destroyed` entries of the instances that died with the old page follow it, and it has no store, so a store, path or method filter leaves it out. ' +
         'In apps that use the router, kind `navigation` records the app moving to a `route` (URL after redirects); it has no store, and a store, path or method filter leaves it out. ' +
@@ -154,7 +154,7 @@ export async function serveMcp(port: number, { maxEntries }: { maxEntries?: numb
       description:
         'Shows how the value at a path in one store instance evolved, oldest first, in one call. ' +
         'The first item, `kind: "start"`, is the value when the instance was created (`from: "created"`, with the id of its `created` entry), ' +
-        'or, if its creation has been dropped from the log because the log keeps only the newest entries, the value right after the oldest entry still in the log (`from: "oldest"`, with that entry\'s id, whatever its kind). ' +
+        'or, if its creation has been dropped from the log, which drops the oldest entries of the store or event type with the most, the value right after the oldest entry in the log from which its state is known (`from: "oldest"`, with that entry\'s id, whatever its kind). ' +
         'After it comes one item, `kind: "change"`, per change of that instance that touched the path: one that set it, replaced a parent of it (such as the whole `items` array) or changed something inside it, the same changes list_changes gives for `path`. ' +
         'Each item has the entry `id`, its `time` (ISO) and the `value` at the path right after that entry, tagged like state; where the path does not exist then (a missing key, or below a `null`), the item has `absent: true` and no `value`. ' +
         'A change item also has its `cause`: its `confidence`, and the `chain` of an `exact` or `likely` cause, method names and event types joined by ` > `, or each candidate\'s chain in `candidates` for an `ambiguous` one. ' +
@@ -183,7 +183,7 @@ export async function serveMcp(port: number, { maxEntries }: { maxEntries?: numb
       description:
         'Finds when the value at a path in one store instance first met a condition, such as when `total` became NaN or `user` became null, in one call. ' +
         'It walks the same items path_history gives, with no paging: the value at the start of the search, then the value right after each change of that instance that touched the path. ' +
-        'The search starts at `since`, or else where path_history starts: when the instance was created, or at the oldest entry still in the log if its creation has been dropped. ' +
+        'The search starts at `since`, or else where path_history starts: when the instance was created, or at the oldest entry its state is known at if its creation has been dropped. ' +
         'It returns one of three answers. ' +
         '`found: "already true"` when the value already meets the condition at the start, so no change in the search made it so: the start\'s `id`, `from` (`"created"`, `"oldest"` or `"since"`), `time` and `value`. ' +
         'Use list_changes or path_history to see what made it so before then, or pass a later `since`. ' +
@@ -227,7 +227,7 @@ export async function serveMcp(port: number, { maxEntries }: { maxEntries?: numb
           .union([z.number().int().positive(), z.string()])
           .optional()
           .describe(
-            'Start the search at this entry id: its value there is the start, and the changes after it are tested. Or at this ISO time: the start is the newest entry before it, and changes at or after it are tested. A `since` before the default start, including an entry dropped from the log, is the same as none. An id newer than the newest entry, or a time that is not ISO, is refused.',
+            'Start the search at this entry id: its value there is the start, and the changes after it are tested. Or at this ISO time: the start is the newest entry before it, and changes at or after it are tested. A `since` before the default start is the same as none; an entry dropped from the log after it starts at the newest entry before it. An id newer than the newest entry, or a time that is not ISO, is refused.',
           ),
         session,
       },
@@ -263,7 +263,7 @@ export async function serveMcp(port: number, { maxEntries }: { maxEntries?: numb
           ' at `at1`, and at `at2` or now; it is an error if it picks different instances at the two points, such as a destroyed one and the one that replaced it',
         ),
         at1: diffPoint(
-          'It is an error if the store instance did not exist yet at that entry, or if the entry has been dropped from the log because the log keeps only the newest entries, as for get_state.',
+          'It is an error if the store instance did not exist yet at that entry, or if the entry, or the store\'s state then, has been dropped from the log, as for get_state.',
         ),
         at2: diffPoint(
           'The same errors apply as for `at1`. Omit it to compare with the current state; a destroyed instance\'s current state is its state when it was destroyed.',
@@ -314,7 +314,7 @@ export async function serveMcp(port: number, { maxEntries }: { maxEntries?: numb
     {
       description:
         'Saves a session to a new JSON file, an export, so that it can be loaded again with import_session, here or on another machine, such as from a bug report. ' +
-        'The file holds the export format version, the whystate version that wrote it, the time of the export, the session\'s metadata, and the entries still in its log with the state snapshots they carry: enough for get_state with `at` to work on every entry after import, including the oldest. ' +
+        'The file holds the export format version, the whystate version that wrote it, the time of the export, the session\'s metadata, and the entries still in its log with the state snapshots they carry: enough for get_state with `at` to answer after import as it did before. ' +
         'Exporting a live session copies its log as it stands at that moment; the app keeps recording, and later entries are not in the file. An imported session can be exported again. ' +
         'This MCP server writes the file; the daemon never touches disk. ' +
         'Returns the absolute `path` of the file, the number of `entries` it holds and the id of the `session` exported. ' +

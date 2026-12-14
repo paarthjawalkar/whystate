@@ -65,5 +65,28 @@ describe('importing an export', () => {
       expect(await seam.agent.callError('import_session', { path })).toContain('lists store instances but holds no entries');
       expect(await seam.agent.call('list_sessions')).toEqual([]);
     });
+
+    it("refuses an instance whose base is newer than its entries still in the log", async () => {
+      const shop = readFixture('shop');
+      const [cart, ...others] = shop['instances'] as { baseEntry: number; createdEntry: number }[];
+      const moved = { ...shop, instances: [{ ...cart!, baseEntry: cart!.createdEntry + 1 }, ...others] };
+      const path = seam.file('moved.whystate.json', JSON.stringify(moved));
+
+      expect(await seam.agent.callError('import_session', { path })).toContain(`entry #${cart!.createdEntry} is older than its instance's base`);
+      expect(await seam.agent.call('list_sessions')).toEqual([]);
+    });
+
+    it('refuses entry ids that repeat or go backwards', async () => {
+      const shop = readFixture('shop');
+      const entries = shop['entries'] as { id: number }[];
+      const repeated = entries.map((entry, index) => (index === 3 ? { ...entry, id: entries[2]!.id } : entry));
+      const backwards = entries.map((entry, index) => (index === 3 ? { ...entry, id: entries[1]!.id } : entry));
+
+      for (const [name, changed] of [['repeated', repeated], ['backwards', backwards]] as const) {
+        const path = seam.file(`${name}.whystate.json`, JSON.stringify({ ...shop, entries: changed }));
+        expect(await seam.agent.callError('import_session', { path })).toContain(`entry 3 must have a time and an id above #${entries[2]!.id}`);
+      }
+      expect(await seam.agent.call('list_sessions')).toEqual([]);
+    });
   });
 });
