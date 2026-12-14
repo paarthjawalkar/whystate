@@ -14,7 +14,16 @@ export interface QueryRequest {
   args: Record<string, unknown>;
 }
 
-export type QueryResponse = { result: unknown } | { error: string };
+/**
+ * A query's result. `notice` says which session answered, when the query
+ * named none and several live sessions could have (see `Sessions.defaultNotice`).
+ */
+export interface Answer {
+  result: unknown;
+  notice?: string;
+}
+
+export type QueryResponse = Answer | { error: string };
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -55,9 +64,14 @@ export class DaemonClient {
 
   /** Like `query`, but returns the result, throwing the daemon's error if it refuses. */
   async ask(tool: string, args: Record<string, unknown>, options?: { start?: boolean }): Promise<unknown> {
+    return (await this.answer(tool, args, options)).result;
+  }
+
+  /** Like `ask`, but keeps the daemon's notice, if any, next to the result. */
+  async answer(tool: string, args: Record<string, unknown>, options?: { start?: boolean }): Promise<Answer> {
     const response = await this.query(tool, args, options);
     if ('error' in response) throw new Error(response.error);
-    return response.result;
+    return response;
   }
 
   /**
