@@ -1,5 +1,5 @@
 import { Observable, isObservable, queueScheduler, type SchedulerAction, type Subscription } from 'rxjs';
-import { serialize, type Call, type Cause, type EventDispatch } from '@whystate/protocol';
+import { serialize, type Call, type Cause, type EventDispatch, type GuessedCause } from '@whystate/protocol';
 
 /**
  * The wrapped store methods running right now, the NgRx events being
@@ -11,15 +11,44 @@ import { serialize, type Call, type Cause, type EventDispatch } from '@whystate/
  */
 const stack: Call[] = [];
 
+/**
+ * The candidate chains that led to the bottom of {@link stack}, when it is a
+ * guess: while an event dispatched outside any method, event or label is on it, the
+ * chains of the async calls in flight then, on any store instance (ADR 16).
+ * None when the stack's bottom has no origin, or the stack is empty. One makes
+ * a change's cause `likely` rather than `exact`, several `ambiguous`.
+ */
+let origins: Call[][] = [];
+
+/** One async call in flight: the candidate chains that started it, each ending with the call itself. */
+interface InFlight {
+  readonly chains: Call[][];
+  /** When it started, so that calls in flight on several instances can be listed in that order. */
+  readonly started: number;
+}
+
+/** How many async calls have started, numbering each in-flight call. */
+let callsStarted = 0;
+
+/** The store instances alive right now, whose calls in flight are the candidate origins of an event. */
+const live = new Set<TrackedInstance>();
+
 /** One inspected store instance, as the cause stack sees it. */
 export class TrackedInstance {
   /**
-   * The chains of this instance's async calls still in flight (ADR 16), in the
-   * order they started. A chain ends with the async call itself.
+   * This instance's async calls still in flight (ADR 16), in the order they
+   * started. A call started under a guessed origin has one chain per candidate.
    */
-  readonly inFlight = new Set<Call[]>();
+  readonly inFlight = new Set<InFlight>();
 
-  constructor(readonly id: string) {}
+  constructor(readonly id: string) {
+    live.add(this);
+  }
+
+  /** The instance was destroyed: its calls still in flight are no longer an event's candidate origins. */
+  destroyed(): void {
+    live.delete(this);
+  }
 }
 
 /**
@@ -33,12 +62,12 @@ export class TrackedInstance {
 export function callTracked<T>(instance: TrackedInstance, name: string, method: (...args: unknown[]) => T, self: unknown, args: unknown[]): T {
   // Serialized now, so a method that mutates its arguments can't change what is recorded.
   stack.push({ storeId: instance.id, method: name, args: args.map((arg) => serialize(arg)) });
-  const chain = [...stack];
+  const chains = chainsOf(stack);
   try {
     if (isRxMethod(method)) {
       if (args.length > 0 && (typeof args[0] === 'function' || isObservable(args[0]))) return method.apply(self, args);
       const { result, opened } = subscriptionsDuring(() => method.apply(self, args));
-      untilClosed(opened, putInFlight(instance, chain));
+      untilClosed(opened, putInFlight(instance, chains));
       return result;
     }
     const result = method.apply(self, args);
@@ -46,7 +75,7 @@ export function callTracked<T>(instance: TrackedInstance, name: string, method: 
     // in-flight set, so code awaiting it doesn't count it as still running.
     // Returning that promise rather than watching the original keeps an
     // ignored rejection reported as unhandled.
-    if (isPromise(result)) return result.finally(putInFlight(instance, chain)) as T;
+    if (isPromise(result)) return result.finally(putInFlight(instance, chains)) as T;
     return result;
   } finally {
     stack.pop();
@@ -57,13 +86,28 @@ export function callTracked<T>(instance: TrackedInstance, name: string, method: 
  * Runs `dispatch` as the dispatch of `event`, so that the changes its reducers
  * make synchronously have it in their chain, and so do the changes its
  * `withEventHandlers` handlers make synchronously, and the events they emit.
+ *
+ * An event dispatched outside any method, event or label, such as from an
+ * async callback, has the async calls in flight on every live store instance
+ * as its candidate origins (ADR 16): `dispatch` is given the event's cause,
+ * `likely` with one, `ambiguous` with several, and the changes made while it
+ * is dispatched get the same confidence, with the event's chain after each
+ * candidate's. It is given none for an event with no candidate, or one
+ * dispatched inside a method or another event, whose chain is known.
  */
-export function dispatchTracked<T>(event: EventDispatch, dispatch: () => T): T {
+export function dispatchTracked<T>(event: EventDispatch, dispatch: (origin: GuessedCause | undefined) => T): T {
+  const outer = origins;
+  let origin: GuessedCause | undefined;
+  if (stack.length === 0) {
+    origins = inFlightAnywhere();
+    origin = guess(origins);
+  }
   stack.push(event);
   try {
-    return deliveriesTracked(dispatch);
+    return deliveriesTracked(() => dispatch(origin));
   } finally {
     stack.pop();
+    origins = outer;
   }
 }
 
@@ -87,7 +131,7 @@ let swapped = false;
 /**
  * Runs `run` with `queueScheduler.schedule` swapped for one that runs the work
  * it is given with the cause stack set to the chain at the time it was
- * scheduled, and puts the stack back after.
+ * scheduled, and with its origins, and puts both back after.
  *
  * NgRx's `Dispatcher.dispatch` (checked on 22.0.1) runs the reducers at once,
  * then hands the event to `Events`, which `withEventHandlers` handlers and
@@ -102,7 +146,10 @@ let swapped = false;
  * Only work with no delay is wrapped: delayed work runs on a timer, after the
  * chain is over. The swap lasts for the outermost tracked dispatch, which also
  * runs every delivery it queued, since the queue empties before the first
- * `schedule` call returns.
+ * `schedule` call returns, unless the dispatch was made from work already
+ * running on `queueScheduler` (`observeOn(queueScheduler)`): then even the
+ * outermost delivery waits until the dispatch returns. Either way the work
+ * also gets back the {@link origins} of the time it was scheduled (#167).
  */
 function deliveriesTracked<T>(run: () => T): T {
   if (swapped) return run();
@@ -114,14 +161,18 @@ function deliveriesTracked<T>(run: () => T): T {
   scheduler.schedule = function (this: unknown, work, delay, state) {
     if (delay !== undefined && delay > 0) return schedule.call(this, work, delay, state);
     const chain = [...stack];
+    const chainOrigins = origins;
     return schedule.call(
       this,
       function (this: SchedulerAction<unknown>, state?: unknown) {
         const outer = stack.splice(0, stack.length, ...chain);
+        const outerOrigins = origins;
+        origins = chainOrigins;
         try {
           work.call(this, state);
         } finally {
           stack.splice(0, stack.length, ...outer);
+          origins = outerOrigins;
         }
       },
       delay,
@@ -145,17 +196,35 @@ export function toEventDispatch(event: { type: string; payload?: unknown }): Eve
 
 /** The cause of a change made right now to `instance`. */
 export function currentCause(instance: TrackedInstance): Cause {
-  if (stack.length > 0) return { confidence: 'exact', calls: [...stack] };
-  const candidates = [...instance.inFlight];
-  if (candidates.length === 0) return { confidence: 'unknown' };
+  if (stack.length > 0) return origins.length === 0 ? { confidence: 'exact', calls: [...stack] } : guess(chainsOf(stack))!;
+  return guess([...instance.inFlight].flatMap((call) => call.chains)) ?? { confidence: 'unknown' };
+}
+
+/** A guessed cause with `candidates` as its chains: none without any, `likely` with one, `ambiguous` with several. */
+function guess(candidates: Call[][]): GuessedCause | undefined {
+  if (candidates.length === 0) return undefined;
   if (candidates.length === 1) return { confidence: 'likely', calls: candidates[0]! };
   return { confidence: 'ambiguous', candidates };
 }
 
-/** Puts `chain` in flight on `instance`, and returns the function that ends it. */
-function putInFlight(instance: TrackedInstance, chain: Call[]): () => void {
-  instance.inFlight.add(chain);
-  return () => instance.inFlight.delete(chain);
+/** The chains that may have led to `calls`, the stack or part of it: `calls` after each origin, or alone without any. */
+function chainsOf(calls: Call[]): Call[][] {
+  return origins.length === 0 ? [[...calls]] : origins.map((origin) => [...origin, ...calls]);
+}
+
+/** The chains of the async calls in flight on every live store instance, in the order the calls started. */
+function inFlightAnywhere(): Call[][] {
+  return [...live]
+    .flatMap((instance) => [...instance.inFlight])
+    .sort((a, b) => a.started - b.started)
+    .flatMap((call) => call.chains);
+}
+
+/** Puts a call with `chains` in flight on `instance`, and returns the function that ends it. */
+function putInFlight(instance: TrackedInstance, chains: Call[][]): () => void {
+  const call: InFlight = { chains, started: (callsStarted += 1) };
+  instance.inFlight.add(call);
+  return () => instance.inFlight.delete(call);
 }
 
 /**
