@@ -47,6 +47,26 @@ describe('importing an export', () => {
     });
   });
 
+  describe('with a change into an own __proto__ key', () => {
+    const seam = useSeamThree();
+
+    it('imports the export and reads the value back, writing to no prototype', async () => {
+      const fixture = readFixture('shop');
+      const changes = (fixture['entries'] as Record<string, unknown>[]).filter((entry) => entry['kind'] === 'change');
+      const last = changes.at(-1)!;
+      const store = (fixture['instances'] as Record<string, unknown>[])[last['store'] as number]!;
+      last['patch'] = [{ op: 'add', path: '/__proto__', value: { x: 1 } }];
+      const path = seam.file('own-proto.whystate.json', JSON.stringify(fixture));
+
+      await seam.agent.call('import_session', { path });
+
+      expect(({} as Record<string, unknown>)['x']).toBeUndefined();
+      expect(Object.getPrototypeOf({})).toBe(Object.prototype);
+      const state = await seam.agent.call('get_state', { store: store['name'] as string });
+      expect(JSON.stringify(state)).toContain('"__proto__":{"x":1}');
+    });
+  });
+
   describe('that is refused', () => {
     const seam = useSeamThree();
 
